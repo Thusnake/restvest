@@ -5,13 +5,13 @@ const nonceRange = 2 ** 32;
 const now = () => performance.timeOrigin + performance.now();
 const hasher = createHasher();
 
-function runCpu(lane, stride, target, deadline) {
+async function runCpu(lane, stride, target) {
     let nonce = 0;
     let attempts = 0;
     let matches = 0;
     let hash;
     let reportAt = now() + 250;
-    while (now() < deadline) {
+    while (true) {
         const end = Math.min(nonce + 1024, nonceRange);
         while (nonce < end) {
             const digest = hasher(lane, nonce++);
@@ -27,13 +27,14 @@ function runCpu(lane, stride, target, deadline) {
         attempts += 1024;
         if (now() >= reportAt) {
             self.postMessage({ attempts, matches, hash });
+            // Return to the event loop so the browser can tear down a busy worker promptly.
+            await new Promise(resolve => setTimeout(resolve, 0));
             reportAt = now() + 250;
         }
     }
-    self.postMessage({ attempts, matches, hash });
 }
 
-async function runGpu(lane, stride, target, deadline) {
+async function runGpu(lane, stride, target) {
     const gpu = await createGpuScanner();
     if (!gpu) {
         self.postMessage({ unavailable: true });
@@ -47,7 +48,7 @@ async function runGpu(lane, stride, target, deadline) {
         let hash;
         let batch = gpu.minBatch * 64;
         let reportAt = now() + 250;
-        while (now() < deadline) {
+        while (true) {
             const size = Math.min(batch, nonceRange - nonce);
             const started = now();
             const result = await gpu.scan(lane, nonce, target, size);
@@ -74,18 +75,17 @@ async function runGpu(lane, stride, target, deadline) {
                 reportAt = now() + 250;
             }
         }
-        self.postMessage({ attempts, matches, hash });
     } finally {
         gpu.close();
     }
 }
 
-self.addEventListener('message', async ({ data: { engine, lane, stride, difficulty, deadline } }) => {
+self.addEventListener('message', async ({ data: { engine, lane, stride, difficulty } }) => {
     const target = 2 ** (32 - difficulty);
     try {
         // Each worker varies a different input word and traverses its own nonce range.
-        if (engine === 'gpu') await runGpu(lane, stride, target, deadline);
-        else runCpu(lane, stride, target, deadline);
+        if (engine === 'gpu') await runGpu(lane, stride, target);
+        else await runCpu(lane, stride, target);
     } catch (error) {
         console.error(error);
         self.postMessage({ unavailable: true });

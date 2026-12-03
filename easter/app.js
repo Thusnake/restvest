@@ -8,12 +8,10 @@ const matches = document.querySelector('#matches');
 const engines = document.querySelector('#engines');
 const status = document.querySelector('#status');
 const hash = document.querySelector('#hash');
-const runDuration = 30_000;
 const now = () => performance.timeOrigin + performance.now();
 const reports = [];
 let started;
 let interval;
-let timeout;
 let gpuStatus;
 
 // The custom domain serves both HTTP and HTTPS. GPU access requires a secure context.
@@ -31,7 +29,7 @@ function render() {
     const activeCpus = reports.filter(report => report.engine === 'cpu' && report.worker).length;
     const total = reports.reduce((sum, report) => sum + report.attempts, 0);
     const found = reports.reduce((sum, report) => sum + report.matches, 0);
-    const seconds = Math.min(now() - started, runDuration) / 1000;
+    const seconds = (now() - started) / 1000;
     const hashesPerSecond = seconds ? Math.round(total / seconds) : 0;
     attempts.textContent = total.toLocaleString();
     rate.textContent = hashesPerSecond.toLocaleString();
@@ -43,7 +41,6 @@ function render() {
 function finish(message) {
     const restoreFocus = document.activeElement === stop;
     clearInterval(interval);
-    clearTimeout(timeout);
     if (gpuStatus === 'GPU active') gpuStatus = 'GPU used';
     if (gpuStatus === 'Starting GPU…') gpuStatus = 'GPU did not start';
     render();
@@ -56,7 +53,7 @@ function finish(message) {
     if (restoreFocus && !document.hidden) start.focus();
 }
 
-function launch(engine, lane, stride, deadline) {
+function launch(engine, lane, stride) {
     let worker;
     try {
         worker = new Worker('./hash-worker.js', { type: 'module' });
@@ -87,7 +84,7 @@ function launch(engine, lane, stride, deadline) {
             }
         }
     });
-    worker.postMessage({ engine, lane, stride, deadline, difficulty: Number(difficulty.value) });
+    worker.postMessage({ engine, lane, stride, difficulty: Number(difficulty.value) });
 }
 
 start.addEventListener('click', () => {
@@ -105,21 +102,16 @@ start.addEventListener('click', () => {
     stop.focus();
     hash.hidden = true;
     status.textContent = 'Hashing…';
-    const deadline = started + runDuration;
-    if (gpuAvailable) launch('gpu', lane(cpuCount), stride, deadline);
-    for (let i = 0; i < cpuCount; i++) launch('cpu', lane(i), stride, deadline);
+    if (gpuAvailable) launch('gpu', lane(cpuCount), stride);
+    for (let i = 0; i < cpuCount; i++) launch('cpu', lane(i), stride);
     if (!reports.length) {
         finish('No hashing workers are available.');
         return;
     }
     render();
     interval = setInterval(render, 250);
-    timeout = setTimeout(() => finish('30-second run complete.'), Math.max(0, deadline - now()));
 });
 stop.addEventListener('click', () => finish('Hashing stopped.'));
-document.addEventListener('visibilitychange', () => {
-    if (document.hidden && reports.length) finish('Hashing stopped when the tab was hidden.');
-});
 window.addEventListener('pagehide', () => {
     if (reports.length) finish('Hashing stopped.');
 });
