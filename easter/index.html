@@ -43,7 +43,7 @@
     <main>
         <a href="../">Rest &amp; Vest</a>
         <h1>Proof of work</h1>
-        <p class="intro">See how Bitcoin finds a small enough hash. Your browser tries different nonces in a sample block header and hashes each one twice with SHA-256.</p>
+        <p class="intro">Run a double SHA-256 benchmark on your device. Each attempt changes a number in the sample input and checks whether the result meets your target.</p>
         <section class="panel" aria-label="Hashing demo">
             <div class="controls">
                 <label for="difficulty">Target difficulty
@@ -60,88 +60,18 @@
             <dl>
                 <div><dt>Hashes tried</dt><dd id="attempts">0</dd></div>
                 <div><dt>Hashes per second</dt><dd id="rate">0</dd></div>
+                <div><dt>Target matches</dt><dd id="matches">0</dd></div>
                 <div><dt>Seconds elapsed</dt><dd id="elapsed">0.0</dd></div>
             </dl>
             <div class="result">
                 <p id="status" role="status">Ready to hash.</p>
+                <p id="engines" class="note"></p>
                 <code id="hash" hidden></code>
             </div>
         </section>
-        <p class="note">Demo targets. All hashing stays in this tab, with no wallet or payout. Each run lasts up to 30 seconds and stops if you leave the tab.</p>
+        <p class="note">This benchmark is compute-intensive. All work stays in your browser and stops after 30 seconds or when you leave the tab.</p>
         <noscript><p class="note">Enable JavaScript to run the hashing demo.</p></noscript>
     </main>
-    <script>
-        const start = document.querySelector('#start');
-        const stop = document.querySelector('#stop');
-        const difficulty = document.querySelector('#difficulty');
-        const attempts = document.querySelector('#attempts');
-        const rate = document.querySelector('#rate');
-        const elapsed = document.querySelector('#elapsed');
-        const status = document.querySelector('#status');
-        const hash = document.querySelector('#hash');
-        let worker;
-
-        // The custom domain serves both HTTP and HTTPS. Web Crypto needs HTTPS.
-        if (location.protocol === 'http:' && location.hostname === 'vest.rest') {
-            const secureUrl = new URL(location.href);
-            secureUrl.protocol = 'https:';
-            location.replace(secureUrl);
-        } else if (globalThis.crypto?.subtle && globalThis.Worker) {
-            start.disabled = false;
-        } else {
-            status.textContent = 'Open this page over HTTPS in a browser with Web Crypto and Web Workers.';
-        }
-
-        function finish(message) {
-            const restoreFocus = document.activeElement === stop;
-            worker?.terminate();
-            worker = undefined;
-            difficulty.disabled = false;
-            stop.hidden = true;
-            start.disabled = false;
-            status.textContent = message;
-            if (restoreFocus && !document.hidden) start.focus();
-        }
-
-        start.addEventListener('click', () => {
-            try {
-                worker = new Worker('./hash-worker.js');
-            } catch {
-                finish('Could not start hashing. Reload the page to try again.');
-                return;
-            }
-            start.disabled = true;
-            difficulty.disabled = true;
-            stop.hidden = false;
-            stop.focus();
-            attempts.textContent = rate.textContent = '0';
-            elapsed.textContent = '0.0';
-            hash.hidden = true;
-            status.textContent = 'Hashing…';
-
-            worker.addEventListener('message', ({ data }) => {
-                attempts.textContent = data.attempts.toLocaleString();
-                const hashesPerSecond = data.elapsed ? data.attempts * 1000 / data.elapsed : 0;
-                rate.textContent = Math.round(hashesPerSecond).toLocaleString();
-                elapsed.textContent = (data.elapsed / 1000).toFixed(1);
-                if (data.hash) {
-                    hash.textContent = data.hash;
-                    hash.hidden = false;
-                    finish(`Target met at nonce ${data.nonce.toLocaleString()}.`);
-                } else if (data.done) {
-                    finish('Time limit reached. Try an easier target or run again.');
-                }
-            });
-            worker.addEventListener('error', () => finish('Hashing failed. Reload the page to try again.'));
-            worker.postMessage(Number(difficulty.value));
-        });
-        stop.addEventListener('click', () => finish('Hashing stopped.'));
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden && worker) finish('Hashing stopped when the tab was hidden.');
-        });
-        window.addEventListener('pagehide', () => {
-            if (worker) finish('Hashing stopped.');
-        });
-    </script>
+    <script type="module" src="./app.js"></script>
 </body>
 </html>

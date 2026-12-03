@@ -1,40 +1,95 @@
-// 80-byte sample header from developer.bitcoin.org/reference/block_chain.html#block-headers.
-const sample = '02000000b6ff0b1b1680a2862a30ca44d346d9e8910d334beb48ca0c0000000000000000'
-    + '9d10aa52ee949386ca9385695f04ede270dda20810decd12bc9b048aaab31471'
-    + '24d95a5430c31b18fe9f0864';
+import { createHasher, displayHash, reverseBytes } from './sha256.js';
+import { createGpuScanner } from './gpu.js';
 
-self.addEventListener('message', async ({ data: difficulty }) => {
-    const header = Uint8Array.from(sample.match(/../g), byte => parseInt(byte, 16));
-    const fields = new DataView(header.buffer);
-    // Bitcoin displays the digest in reverse byte order.
-    const wholeBytes = Math.floor(difficulty / 8);
-    const remainingBits = difficulty % 8;
-    const start = performance.now();
-    let lastReport = start;
+const nonceRange = 2 ** 32;
+const now = () => performance.timeOrigin + performance.now();
+const hasher = createHasher();
+
+function runCpu(lane, stride, target, deadline) {
+    let nonce = 0;
     let attempts = 0;
-    let nonce = crypto.getRandomValues(new Uint32Array(1))[0];
-
-    while (true) {
-        fields.setUint32(76, nonce, true);
-        const first = await crypto.subtle.digest('SHA-256', header);
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', first)).reverse();
-        attempts++;
-        const now = performance.now();
-        const elapsed = now - start;
-        const meetsTarget = digest.subarray(0, wholeBytes).every(byte => byte === 0)
-            && digest[wholeBytes] < 2 ** (8 - remainingBits);
-
-        if (meetsTarget) {
-            const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-            self.postMessage({ attempts, elapsed, hash, nonce, done: true });
-            return;
+    let matches = 0;
+    let hash;
+    let reportAt = now() + 250;
+    while (now() < deadline) {
+        const end = Math.min(nonce + 1024, nonceRange);
+        while (nonce < end) {
+            const digest = hasher(lane, nonce++);
+            if (reverseBytes(digest[7]) < target) {
+                matches++;
+                hash = displayHash(digest);
+            }
         }
-        const done = elapsed >= 30_000;
-        if (done || now - lastReport >= 150) {
-            self.postMessage({ attempts, elapsed, done });
-            if (done) return;
-            lastReport = now;
+        if (nonce === nonceRange) {
+            lane = (lane + stride) >>> 0;
+            nonce = 0;
         }
-        nonce = (nonce + 1) >>> 0;
+        attempts += 1024;
+        if (now() >= reportAt) {
+            self.postMessage({ attempts, matches, hash });
+            reportAt = now() + 250;
+        }
+    }
+    self.postMessage({ attempts, matches, hash });
+}
+
+async function runGpu(lane, stride, target, deadline) {
+    const gpu = await createGpuScanner();
+    if (!gpu) {
+        self.postMessage({ unavailable: true });
+        return;
+    }
+    try {
+        self.postMessage({ ready: true });
+        let nonce = 0;
+        let attempts = 0;
+        let matches = 0;
+        let hash;
+        let batch = gpu.minBatch * 64;
+        let reportAt = now() + 250;
+        while (now() < deadline) {
+            const size = Math.min(batch, nonceRange - nonce);
+            const started = now();
+            const result = await gpu.scan(lane, nonce, target, size);
+            if (result.matches) {
+                const digest = hasher(lane, nonce + result.firstMatch);
+                if (reverseBytes(digest[7]) >= target || result.firstMatch >= size) {
+                    throw new Error('GPU result did not match the target');
+                }
+                matches += result.matches;
+                hash = displayHash(digest);
+            }
+            attempts += size;
+            nonce += size;
+            if (nonce === nonceRange) {
+                lane = (lane + stride) >>> 0;
+                nonce = 0;
+            }
+            // Keep dispatches large enough for throughput and short enough for responsive stop.
+            const duration = now() - started;
+            if (duration < 25 && batch * 2 <= gpu.maxBatch) batch *= 2;
+            if (duration > 75 && batch > gpu.minBatch) batch /= 2;
+            if (now() >= reportAt) {
+                self.postMessage({ attempts, matches, hash });
+                reportAt = now() + 250;
+            }
+        }
+        self.postMessage({ attempts, matches, hash });
+    } finally {
+        gpu.close();
+    }
+}
+
+self.addEventListener('message', async ({ data: { engine, lane, stride, difficulty, deadline } }) => {
+    const target = 2 ** (32 - difficulty);
+    try {
+        // Each worker varies a different input word and traverses its own nonce range.
+        if (engine === 'gpu') await runGpu(lane, stride, target, deadline);
+        else runCpu(lane, stride, target, deadline);
+    } catch (error) {
+        console.error(error);
+        self.postMessage({ unavailable: true });
+    } finally {
+        self.close();
     }
 });
